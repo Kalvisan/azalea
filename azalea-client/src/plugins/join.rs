@@ -95,11 +95,21 @@ pub fn handle_start_join_server_event(
     mut events: MessageReader<StartJoinServerEvent>,
     mut entity_uuid_index: ResMut<EntityUuidIndex>,
     connection_query: Query<&RawConnection>,
+    clients: Query<(Entity, &Account), With<LocalEntity>>,
 ) {
     for event in events.read() {
         let uuid = event.account.uuid();
-        let entity = if let Some(entity) = entity_uuid_index.get(&uuid) {
+        // reuse our own client of this account, found by its account: the
+        // uuid index is shared with every player our clients see, so it may
+        // point at another client's sighting of this one, which must not
+        // become a second client of the account
+        let own = clients
+            .iter()
+            .find(|(_, account)| account.uuid() == uuid)
+            .map(|(entity, _)| entity);
+        let entity = if let Some(entity) = own {
             debug!("Reusing entity {entity:?} for client");
+            entity_uuid_index.insert(uuid, entity);
 
             // check if it's already connected
             if let Ok(conn) = connection_query.get(entity)
@@ -115,7 +125,7 @@ pub fn handle_start_join_server_event(
                         "Received StartJoinServerEvent for {entity:?} but it's already connected. Ignoring the event."
                     );
                 }
-                return;
+                continue;
             }
 
             entity
