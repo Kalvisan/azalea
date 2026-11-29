@@ -139,11 +139,12 @@ pub fn move_colliding(ctx: &mut MoveCtx, mut movement: Vec3) {
     //     }
     // }
 
-    // if (this.stuckSpeedMultiplier.lengthSqr() > 1.0E-7D) {
-    //     var2 = var2.multiply(this.stuckSpeedMultiplier);
-    //     this.stuckSpeedMultiplier = Vec3.ZERO;
-    //     this.setDeltaMovement(Vec3.ZERO);
-    // }
+    if ctx.physics.stuck_speed_multiplier.length_squared() > 1.0E-7 {
+        let stuck = ctx.physics.stuck_speed_multiplier;
+        movement = Vec3::new(movement.x * stuck.x, movement.y * stuck.y, movement.z * stuck.z);
+        ctx.physics.stuck_speed_multiplier = Vec3::ZERO;
+        ctx.physics.velocity = Vec3::ZERO;
+    }
 
     movement = maybe_back_off_from_edge(ctx, movement);
     let collide_result = collide(ctx, movement);

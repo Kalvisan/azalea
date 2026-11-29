@@ -315,8 +315,11 @@ fn handle_entity_inside_block(
     physics: &mut Physics,
 ) {
     let registry_block = BlockKind::from(block);
-    #[allow(clippy::single_match)]
     match registry_block {
+        // WebBlock.entityInside: a cobweb slows a body to a quarter across and a twentieth up and down.
+        BlockKind::Cobweb => physics.make_stuck_in_block(Vec3::new(0.25, 0.05, 0.25)),
+        // SweetBerryBushBlock.entityInside: a bush slows any body but a fox or a bee.
+        BlockKind::SweetBerryBush => physics.make_stuck_in_block(Vec3::new(0.8, 0.75, 0.8)),
         BlockKind::BubbleColumn => {
             let block_above = world.get_block_state(block_pos.up(1)).unwrap_or_default();
             let is_block_above_empty =
