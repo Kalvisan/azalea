@@ -45,7 +45,9 @@ use crate::{
     movement::{KnockbackData, KnockbackEvent},
     packet::{
         as_system, declare_packet_handlers,
-        relative_updates::{EntityUpdateQuery, RelativeEntityUpdate, should_apply_entity_update},
+        relative_updates::{
+            EntityUpdateQuery, RelativeEntityUpdate, resync_entity_update, should_apply_entity_update,
+        },
     },
     player::{GameProfileComponent, PlayerInfo},
     tick_counter::TicksConnected,
@@ -830,8 +832,9 @@ impl GamePacketHandler<'_> {
 
                 let relative = p.relative.clone();
                 let change = p.change.clone();
+                let absolute = relative == azalea_protocol::common::movements::RelativeMovements::all_absolute();
 
-                commands.entity(entity).queue(RelativeEntityUpdate::new(
+                let update = RelativeEntityUpdate::new(
                     world_holder.partial.clone(),
                     move |entity| {
                         let entity_id = entity.id();
@@ -852,7 +855,12 @@ impl GamePacketHandler<'_> {
                             physics.set_old_pos(old_position);
                         });
                     },
-                ));
+                );
+                commands.entity(entity).queue(if absolute {
+                    update.absolute()
+                } else {
+                    update
+                });
             },
         );
     }
@@ -1553,7 +1561,7 @@ impl GamePacketHandler<'_> {
                 let new_on_ground = p.on_ground;
                 let new_look_direction = p.look_direction;
 
-                if !should_apply_entity_update(
+                if !resync_entity_update(
                     &mut commands,
                     &mut world_holder.partial.write(),
                     entity,
