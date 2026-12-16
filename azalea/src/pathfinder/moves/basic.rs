@@ -180,10 +180,10 @@ fn execute_ascend_move(mut ctx: ExecuteCtx) {
     let x_axis_abs = x_axis.abs(); // either 0 or 1
     let z_axis_abs = z_axis.abs(); // either 0 or 1
 
-    let flat_distance_to_next = x_axis_abs as f64 * (target_center.x - position.x)
-        + z_axis_abs as f64 * (target_center.z - position.z);
-    let side_distance = z_axis_abs as f64 * (target_center.x - position.x).abs()
-        + x_axis_abs as f64 * (target_center.z - position.z).abs();
+    let dx = (target_center.x - position.x).abs();
+    let dz = (target_center.z - position.z).abs();
+    let flat_distance_to_next = x_axis_abs as f64 * dx + z_axis_abs as f64 * dz;
+    let side_distance = z_axis_abs as f64 * dx + x_axis_abs as f64 * dz;
 
     let lateral_motion =
         x_axis_abs as f64 * physics.velocity.z + z_axis_abs as f64 * physics.velocity.x;
@@ -198,19 +198,14 @@ fn execute_ascend_move(mut ctx: ExecuteCtx) {
     // if the target block is a stair that's facing in the direction we're
     // going, we shouldn't jump
     let block_below_target = ctx.get_block_state(target.down(1));
-    if let Some(stair_facing) = validate_stair_and_get_facing(block_below_target) {
-        let expected_stair_facing = match (x_axis, z_axis) {
-            (0, 1) => Some(properties::FacingCardinal::North),
-            (1, 0) => Some(properties::FacingCardinal::East),
-            (0, -1) => Some(properties::FacingCardinal::South),
-            (-1, 0) => Some(properties::FacingCardinal::West),
-            _ => None,
-        };
-        if let Some(expected_stair_facing) = expected_stair_facing
-            && stair_facing == expected_stair_facing
-        {
-            return;
-        }
+    if let Some(facing) = validate_stair_and_get_facing(block_below_target)
+        && CardinalDirection::iter().any(|dir| {
+            i32::from(dir.x()) == x_axis
+                && i32::from(dir.z()) == z_axis
+                && cardinal_direction_to_facing_property(dir) == facing
+        })
+    {
+        return;
     }
 
     if player_pos_to_block_pos(position) == start {
