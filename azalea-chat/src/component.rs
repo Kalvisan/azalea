@@ -591,6 +591,8 @@ impl FormattedText {
                 return None;
             }
             component = FormattedText::Text(TextComponent::new(String::new()));
+        } else if compound.compound("player").is_some() {
+            component = FormattedText::Text(TextComponent::new(String::new()));
         } else if let Some(tag) = compound.get("") {
             return FormattedText::from_nbt_tag(tag);
         } else {
@@ -734,6 +736,16 @@ mod tests {
             assert_eq!(text.to_string(), "Citizen");
             assert_eq!(cursor.position(), wire.len() as u64);
         }
+    }
+
+    #[cfg(feature = "azalea-buf")]
+    #[test]
+    fn read_compact_player_with_wrapped_sibling() {
+        let wire = b"\x0a\x09\x00\x05extra\x0a\x00\x00\x00\x02\x0a\x00\x06player\x08\x00\x04name\x00\x08FieldBot\x00\x00\x08\x00\x00\x00\x0a Citizen 0\x00\x08\x00\x04text\x00\x00\x00";
+        let mut reader = Cursor::new(wire.as_slice());
+        let label = FormattedText::azalea_read(&mut reader).unwrap();
+        assert_eq!(label.to_string(), " Citizen 0");
+        assert_eq!(reader.position() as usize, wire.len());
     }
 
     #[test]
