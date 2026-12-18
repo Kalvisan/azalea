@@ -49,6 +49,15 @@ impl RelativeMovements {
         }
     }
 
+    /// Resolve the position axes against the base of the receiving connection.
+    pub fn resolve_position(&self, position: Vec3, change: &PositionMoveRotation) -> Vec3 {
+        Vec3::new(
+            apply_change(position.x, self.x, change.pos.x),
+            apply_change(position.y, self.y, change.pos.y),
+            apply_change(position.z, self.z, change.pos.z),
+        )
+    }
+
     pub fn apply(
         &self,
         change: &PositionMoveRotation,
@@ -56,11 +65,7 @@ impl RelativeMovements {
         direction: &mut LookDirection,
         physics: &mut Physics,
     ) {
-        let new_position = Vec3::new(
-            apply_change(position.x, self.x, change.pos.x),
-            apply_change(position.y, self.y, change.pos.y),
-            apply_change(position.z, self.z, change.pos.z),
-        );
+        let new_position = self.resolve_position(**position, change);
 
         let new_look_direction = LookDirection::new(
             apply_change(direction.y_rot(), self.y_rot, change.look_direction.y_rot()),
