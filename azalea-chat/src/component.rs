@@ -582,9 +582,17 @@ impl FormattedText {
         } else if compound.get("keybind").is_some() {
             trace!("keybind text components aren't supported");
             return None;
-        } else if compound.get("object").is_some() {
-            trace!("object text components aren't supported");
-            return None;
+        } else if let Some(object) = compound.get("object") {
+            if !matches!(
+                object.string()?.to_str().as_ref(),
+                "player" | "minecraft:player"
+            ) {
+                trace!("object text components aren't supported");
+                return None;
+            }
+            component = FormattedText::Text(TextComponent::new(String::new()));
+        } else if compound.compound("player").is_some() {
+            component = FormattedText::Text(TextComponent::new(String::new()));
         } else if let Some(tag) = compound.get("") {
             return FormattedText::from_nbt_tag(tag);
         } else {
@@ -704,6 +712,41 @@ mod tests {
 
     use super::*;
     use crate::style::TextColor;
+
+    #[cfg(feature = "azalea-buf")]
+    #[test]
+    fn keep_text_after_player_head() {
+        use simdnbt::owned::{BaseNbt, NbtCompound, NbtList};
+
+        for name in ["player", "minecraft:player"] {
+            let mut head = NbtCompound::new();
+            head.insert("object", name);
+            let mut player = NbtCompound::new();
+            player.insert("name", "FieldBot");
+            head.insert("player", player);
+            let mut label = NbtCompound::new();
+            label.insert("text", "Citizen");
+            let mut line = NbtCompound::new();
+            line.insert("text", "");
+            line.insert("extra", NbtList::from(vec![head, label]));
+            let mut wire = Vec::new();
+            BaseNbt::write_unnamed(&line.into(), &mut wire);
+            let mut cursor = Cursor::new(wire.as_slice());
+            let text = FormattedText::azalea_read(&mut cursor).unwrap();
+            assert_eq!(text.to_string(), "Citizen");
+            assert_eq!(cursor.position(), wire.len() as u64);
+        }
+    }
+
+    #[cfg(feature = "azalea-buf")]
+    #[test]
+    fn read_compact_player_with_wrapped_sibling() {
+        let wire = b"\x0a\x09\x00\x05extra\x0a\x00\x00\x00\x02\x0a\x00\x06player\x08\x00\x04name\x00\x08FieldBot\x00\x00\x08\x00\x00\x00\x0a Citizen 0\x00\x08\x00\x04text\x00\x00\x00";
+        let mut reader = Cursor::new(wire.as_slice());
+        let label = FormattedText::azalea_read(&mut reader).unwrap();
+        assert_eq!(label.to_string(), " Citizen 0");
+        assert_eq!(reader.position() as usize, wire.len());
+    }
 
     #[test]
     fn deserialize_translation() {
