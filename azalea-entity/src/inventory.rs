@@ -366,7 +366,15 @@ impl Inventory {
             }
             ClickOperation::Swap(s) => {
                 let source_slot_index = s.source_slot as usize;
-                let target_slot_index = s.target_slot as usize;
+                let offhand = self.id == 0 && s.target_slot == 40;
+                let target_slot_index = if offhand {
+                    if source_slot_index == azalea_inventory::Player::OFFHAND_SLOT {
+                        return;
+                    }
+                    azalea_inventory::Player::OFFHAND_SLOT
+                } else {
+                    s.target_slot as usize
+                };
 
                 let Some(source_slot) = self.menu().slot(source_slot_index) else {
                     return;
@@ -380,9 +388,13 @@ impl Inventory {
 
                 if target_slot.is_empty() {
                     if self.menu().may_pickup(source_slot_index) {
-                        let source_slot = source_slot.clone();
-                        let target_slot = self.menu_mut().slot_mut(target_slot_index).unwrap();
-                        *target_slot = source_slot;
+                        let stack = if offhand {
+                            let source = self.menu_mut().slot_mut(source_slot_index).unwrap();
+                            std::mem::replace(source, ItemStack::Empty)
+                        } else {
+                            source_slot.clone()
+                        };
+                        *self.menu_mut().slot_mut(target_slot_index).unwrap() = stack;
                     }
                 } else if source_slot.is_empty() {
                     let target_item = target_slot
