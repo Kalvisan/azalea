@@ -14,7 +14,7 @@ use tracing::{debug, trace, warn};
 use uuid::Uuid;
 
 use super::LoadedBy;
-use crate::{EntityUuid, LocalEntity, Position};
+use crate::{EntityUuid, LocalEntity, Position, vec_delta_codec::VecDeltaCodec};
 
 #[derive(Default, Resource)]
 pub struct EntityUuidIndex {
@@ -55,13 +55,19 @@ impl EntityUuidIndex {
 #[derive(Component, Default)]
 pub struct EntityIdIndex {
     /// An index of entities by their MinecraftEntityId
-    entity_by_id: IntMap<MinecraftEntityId, Entity>,
+    entity_by_id: IntMap<MinecraftEntityId, (Entity, VecDeltaCodec)>,
     id_by_entity: HashMap<Entity, MinecraftEntityId>,
 }
 
 impl EntityIdIndex {
     pub fn get_by_minecraft_entity(&self, id: MinecraftEntityId) -> Option<Entity> {
-        self.entity_by_id.get(&id).copied()
+        self.entity_by_id.get(&id).map(|entry| entry.0)
+    }
+
+    /// The position base of this connection's incoming relative moves for an
+    /// entity.
+    pub fn motion_codec(&mut self, id: MinecraftEntityId) -> Option<&mut VecDeltaCodec> {
+        self.entity_by_id.get_mut(&id).map(|entry| &mut entry.1)
     }
     pub fn get_by_ecs_entity(&self, entity: Entity) -> Option<MinecraftEntityId> {
         self.id_by_entity.get(&entity).copied()
@@ -75,13 +81,14 @@ impl EntityIdIndex {
     }
 
     pub fn insert(&mut self, id: MinecraftEntityId, entity: Entity) {
-        self.entity_by_id.insert(id, entity);
+        self.entity_by_id
+            .insert(id, (entity, VecDeltaCodec::default()));
         self.id_by_entity.insert(entity, id);
         trace!("Inserted {id} -> {entity:?} into a client's EntityIdIndex");
     }
 
     pub fn remove_by_minecraft_entity(&mut self, id: MinecraftEntityId) -> Option<Entity> {
-        if let Some(entity) = self.entity_by_id.remove(&id) {
+        if let Some((entity, _)) = self.entity_by_id.remove(&id) {
             trace!(
                 "Removed {id} -> {entity:?} from a client's EntityIdIndex (using EntityIdIndex::remove)"
             );

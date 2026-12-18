@@ -636,6 +636,10 @@ impl GamePacketHandler<'_> {
 
                     // per-client id index
                     entity_id_index.insert(entity_id, ecs_entity);
+                    entity_id_index
+                        .motion_codec(entity_id)
+                        .unwrap()
+                        .set_base(p.position);
 
                     debug!("added to LoadedBy of entity {ecs_entity:?} with id {entity_id:?}");
                     return;
@@ -660,6 +664,10 @@ impl GamePacketHandler<'_> {
                     &mut entity_uuid_index,
                     &mut world.write(),
                 );
+                entity_id_index
+                    .motion_codec(entity_id)
+                    .unwrap()
+                    .set_base(p.position);
 
                 // add the GameProfileComponent if the uuid is in the tab list
                 if let Some(tab_list) = tab_list {
@@ -820,19 +828,29 @@ impl GamePacketHandler<'_> {
     pub fn teleport_entity(&mut self, p: &ClientboundTeleportEntity) {
         debug!("Got teleport entity packet {p:?}");
 
-        as_system::<(Commands, Query<(&EntityIdIndex, &WorldHolder)>)>(
+        as_system::<(Commands, Query<(&mut EntityIdIndex, &WorldHolder)>)>(
             self.ecs,
-            |(mut commands, query)| {
-                let (entity_id_index, world_holder) = query.get(self.player).unwrap();
+            |(mut commands, mut query)| {
+                let (mut entity_id_index, world_holder) = query.get_mut(self.player).unwrap();
 
                 let Some(entity) = entity_id_index.get_by_minecraft_entity(p.id) else {
                     warn!("Got teleport entity packet for unknown entity id {}", p.id);
                     return;
                 };
 
-                let relative = p.relative.clone();
-                let change = p.change.clone();
-                let absolute = relative == azalea_protocol::common::movements::RelativeMovements::all_absolute();
+                let mut relative = p.relative.clone();
+                let mut change = p.change.clone();
+                let absolute = relative
+                    == azalea_protocol::common::movements::RelativeMovements::all_absolute();
+
+                if entity != self.player {
+                    let codec = entity_id_index.motion_codec(p.id).unwrap();
+                    change.pos = relative.resolve_position(codec.base(), &change);
+                    codec.set_base(change.pos);
+                    relative.x = false;
+                    relative.y = false;
+                    relative.z = false;
+                }
 
                 let update = RelativeEntityUpdate::new(
                     world_holder.partial.clone(),
@@ -853,6 +871,7 @@ impl GamePacketHandler<'_> {
                             // old_pos is set to the current position when we're
                             // teleported
                             physics.set_old_pos(old_position);
+                            physics.vec_delta_codec.set_base(**position);
                         });
                     },
                 );
@@ -874,7 +893,7 @@ impl GamePacketHandler<'_> {
     pub fn move_entity_pos(&mut self, p: &ClientboundMoveEntityPos) {
         as_system::<(
             Commands,
-            Query<(&EntityIdIndex, &WorldHolder)>,
+            Query<(&mut EntityIdIndex, &WorldHolder)>,
             MoveEntityQuery,
             EntityUpdateQuery,
         )>(
@@ -899,7 +918,7 @@ impl GamePacketHandler<'_> {
     pub fn move_entity_pos_rot(&mut self, p: &ClientboundMoveEntityPosRot) {
         as_system::<(
             Commands,
-            Query<(&EntityIdIndex, &WorldHolder)>,
+            Query<(&mut EntityIdIndex, &WorldHolder)>,
             MoveEntityQuery,
             EntityUpdateQuery,
         )>(
@@ -924,7 +943,7 @@ impl GamePacketHandler<'_> {
     pub fn move_entity_rot(&mut self, p: &ClientboundMoveEntityRot) {
         as_system::<(
             Commands,
-            Query<(&EntityIdIndex, &WorldHolder)>,
+            Query<(&mut EntityIdIndex, &WorldHolder)>,
             MoveEntityQuery,
             EntityUpdateQuery,
         )>(
@@ -1539,7 +1558,7 @@ impl GamePacketHandler<'_> {
     pub fn entity_position_sync(&mut self, p: &ClientboundEntityPositionSync) {
         as_system::<(
             Commands,
-            Query<(&EntityIdIndex, &WorldHolder)>,
+            Query<(&mut EntityIdIndex, &WorldHolder)>,
             Query<(
                 &mut Physics,
                 &mut Position,
@@ -1550,7 +1569,7 @@ impl GamePacketHandler<'_> {
         )>(
             self.ecs,
             |(mut commands, mut query, mut entity_query, entity_update_query)| {
-                let (entity_id_index, world_holder) = query.get_mut(self.player).unwrap();
+                let (mut entity_id_index, world_holder) = query.get_mut(self.player).unwrap();
 
                 let Some(entity) = entity_id_index.get_by_minecraft_entity(p.id) else {
                     debug!("Got teleport entity packet for unknown entity id {}", p.id);
@@ -1558,6 +1577,10 @@ impl GamePacketHandler<'_> {
                 };
 
                 let new_position = p.position.end_position();
+                entity_id_index
+                    .motion_codec(p.id)
+                    .unwrap()
+                    .set_base(new_position);
                 let new_on_ground = p.on_ground;
                 let new_look_direction = p.look_direction;
 
@@ -1729,11 +1752,11 @@ fn move_entity(
     player_entity: Entity,
     mut commands: Commands,
     p: MoveEntity,
-    player_query: Query<(&EntityIdIndex, &WorldHolder)>,
+    mut player_query: Query<(&mut EntityIdIndex, &WorldHolder)>,
     mut entity_query: MoveEntityQuery,
     entity_update_query: EntityUpdateQuery,
 ) {
-    let (entity_id_index, world_holder) = player_query.get(player_entity).unwrap();
+    let (mut entity_id_index, world_holder) = player_query.get_mut(player_entity).unwrap();
 
     let entity_id = p.entity_id;
     let entity = entity_id_index.get_by_minecraft_entity(entity_id);
@@ -1749,6 +1772,16 @@ fn move_entity(
         return;
     };
 
+    let received = p.delta.map(|delta| {
+        if entity == player_entity {
+            return delta.decode(&physics.vec_delta_codec).end_position();
+        }
+        let codec = entity_id_index.motion_codec(entity_id).unwrap();
+        let next = delta.decode(codec).end_position();
+        codec.set_base(next);
+        next
+    });
+
     if !should_apply_entity_update(
         &mut commands,
         &mut world_holder.partial.write(),
@@ -1758,8 +1791,7 @@ fn move_entity(
         return;
     }
 
-    if let Some(new_delta) = p.delta {
-        let new_position = new_delta.decode(&physics.vec_delta_codec).end_position();
+    if let Some(new_position) = received {
         physics.vec_delta_codec.set_base(new_position);
 
         if new_position != **position {
