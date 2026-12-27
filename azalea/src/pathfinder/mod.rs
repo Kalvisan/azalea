@@ -43,10 +43,11 @@ use azalea_core::{
     position::{BlockPos, Vec3},
     tick::GameTick,
 };
-use azalea_entity::{LocalEntity, Position, inventory::Inventory, metadata::Player};
+use azalea_entity::{LocalEntity, Physics, Position, inventory::Inventory, metadata::Player};
+use azalea_physics::client_movement::ClientMovementState;
 use azalea_world::{WorldName, Worlds};
 use bevy_app::{PreUpdate, Update};
-use bevy_ecs::prelude::*;
+use bevy_ecs::{lifecycle::Remove, prelude::*};
 use bevy_tasks::{AsyncComputeTaskPool, Task};
 use custom_state::{CustomPathfinderState, CustomPathfinderStateRef};
 use futures_lite::future;
@@ -102,7 +103,22 @@ impl Plugin for PathfinderPlugin {
                     .before(InventorySystems)
                     .in_set(PathfinderSystems),
             )
+            .add_observer(release_sneak)
             .add_plugins(DefaultPathfinderExecutionPlugin);
+    }
+}
+
+/// Lets go of the sneak key a move held once its path ends in water. A move
+/// presses it afresh every tick and only the next move releases it, so a path
+/// that ends or is stopped while it sinks would leave it pressed for good.
+fn release_sneak(
+    ended: On<Remove<ExecutingPath>>,
+    mut query: Query<(&Physics, &mut ClientMovementState)>,
+) {
+    if let Ok((physics, mut physics_state)) = query.get_mut(ended.event().entity)
+        && physics.is_in_water()
+    {
+        physics_state.trying_to_crouch = false;
     }
 }
 
