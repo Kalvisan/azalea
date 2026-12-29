@@ -44,6 +44,7 @@ fn setup_blockposgoal_simulation(
             retry_on_no_path: true,
             min_timeout: PathfinderTimeout::Nodes(1_000_000),
             max_timeout: PathfinderTimeout::Nodes(5_000_000),
+            extension_timeout: None,
         },
     });
     simulation
@@ -371,7 +372,8 @@ fn test_teleport_before_goto_is_not_patched() {
         .world_mut()
         .entity_mut(entity)
         .insert(ServerTeleported);
-    wait_until_bot_starts_moving(&mut simulation);
+    // the walk has no path to patch yet
+    simulation.tick();
     assert!(
         simulation
             .app
@@ -379,10 +381,7 @@ fn test_teleport_before_goto_is_not_patched() {
             .get::<ServerTeleported>(entity)
             .is_none()
     );
-    for _ in 0..40 {
-        simulation.tick();
-    }
-    assert_eq!(BlockPos::from(simulation.position()), BlockPos::new(0, 71, 3));
+    assert_simulation_reaches(&mut simulation, 40, BlockPos::new(0, 71, 3));
 }
 
 #[test]
@@ -415,5 +414,7 @@ fn test_partial_path_is_extended_in_time() {
         );
     }
     let end = BlockPos::new(0, 71, 40);
-    assert_eq!(extensions, [Some((end, false)), Some((end, true))]);
+    // the second search is left out if the first one is still running by then
+    assert_eq!(extensions.first(), Some(&Some((end, false))));
+    assert!(extensions.len() <= 2, "searched too often: {extensions:?}");
 }

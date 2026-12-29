@@ -362,8 +362,13 @@ pub fn goto_listener(
 
         // we store the goal so it can be recalculated later if necessary
         pathfinder.goal = Some(event.goal.clone());
-        pathfinder.opts = Some(event.opts.clone());
+        let mut opts = event.opts.clone();
+        let extension_timeout = opts.extension_timeout.take();
+        pathfinder.opts = Some(opts.clone());
         pathfinder.is_calculating = true;
+        if let Some(extension_timeout) = extension_timeout {
+            opts.min_timeout = extension_timeout;
+        }
 
         let world_lock = worlds
             .get(world_name)
@@ -382,7 +387,6 @@ pub fn goto_listener(
         };
 
         let custom_state = custom_state.cloned().unwrap_or_default();
-        let opts = event.opts.clone();
 
         // if we're executing a path, this might get replaced with something
         // else

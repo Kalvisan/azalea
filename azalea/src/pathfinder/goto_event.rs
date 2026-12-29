@@ -59,6 +59,9 @@ pub struct PathfinderOpts {
     pub(crate) retry_on_no_path: bool,
     pub(crate) min_timeout: PathfinderTimeout,
     pub(crate) max_timeout: PathfinderTimeout,
+    /// Replaces the minimum timeout for a search that extends a partial path.
+    /// It isn't kept for the searches after that one.
+    pub(crate) extension_timeout: Option<PathfinderTimeout>,
 }
 
 impl PathfinderOpts {
@@ -69,6 +72,7 @@ impl PathfinderOpts {
             retry_on_no_path: true,
             min_timeout: PathfinderTimeout::Time(Duration::from_secs(1)),
             max_timeout: PathfinderTimeout::Time(Duration::from_secs(5)),
+            extension_timeout: None,
         }
     }
     /// Set the function that's used for checking what moves are possible.

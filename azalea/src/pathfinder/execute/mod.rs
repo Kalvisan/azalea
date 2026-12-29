@@ -11,7 +11,7 @@ use azalea_client::{
     movement::ServerTeleported,
 };
 use azalea_core::{position::Vec3, tick::GameTick};
-use azalea_entity::{Physics, Position, inventory::Inventory};
+use azalea_entity::{OnClimbable, Physics, Position, inventory::Inventory};
 use azalea_physics::{PhysicsSystems, get_block_pos_below_that_affects_movement};
 use azalea_world::{WorldName, Worlds};
 use bevy_app::{App, Plugin};
@@ -253,8 +253,9 @@ pub fn check_node_reached(
     }
 }
 
-/// The highest vertical speed on something climbable, in blocks per tick.
-const LADDER_SPEED: f64 = 0.2;
+/// How long we may be off the ground before the path is patched anyway, so that
+/// flying or levitating can't hold a patch back forever.
+const AIRBORNE_PATCH_TICKS: usize = 4 * 20;
 
 #[allow(clippy::type_complexity)]
 pub fn timeout_movement(
@@ -264,6 +265,7 @@ pub fn timeout_movement(
         &mut ExecutingPath,
         &Position,
         &Physics,
+        Option<&OnClimbable>,
         Option<&Mining>,
         &WorldName,
         &Inventory,
@@ -280,6 +282,7 @@ pub fn timeout_movement(
         mut executing_path,
         position,
         physics,
+        on_climbable,
         mining,
         world_name,
         inventory,
@@ -288,11 +291,13 @@ pub fn timeout_movement(
         teleported,
     ) in &mut query
     {
-        // a path can't be patched from a block that we're falling through, so
-        // wait until we land. slower movement isn't a fall (like on a ladder)
+        // a path can't be patched from a block in the air, so wait until we
+        // land
         let is_airborne = !physics.on_ground()
             && !physics.is_in_water()
-            && physics.velocity.y.abs() > LADDER_SPEED;
+            && !physics.is_in_lava()
+            && !on_climbable.is_some_and(|c| **c)
+            && executing_path.ticks_since_last_node_reached < AIRBORNE_PATCH_TICKS;
         if is_airborne {
             continue;
         }
@@ -502,8 +507,9 @@ pub fn recalculate_near_end_of_path(
                     // the search has to end before the last node is reached,
                     // or we'd have to wait there
                     let time_left = WALK_TIME_PER_NODE * nodes_left as u32;
-                    opts.min_timeout =
-                        PathfinderTimeout::Time(time_left.max(SHORTEST_EXTENSION_SEARCH));
+                    opts.extension_timeout = Some(PathfinderTimeout::Time(
+                        time_left.max(SHORTEST_EXTENSION_SEARCH),
+                    ));
 
                     goto_events.write(GotoEvent { entity, goal, opts });
                     pathfinder.is_calculating = true;
