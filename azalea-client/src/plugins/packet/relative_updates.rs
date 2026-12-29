@@ -42,6 +42,10 @@ pub struct RelativeEntityUpdate {
     pub partial_world: Arc<RwLock<PartialWorld>>,
     // a function that takes the entity and updates it
     pub update: Box<dyn FnOnce(&mut EntityWorldMut) + Send + Sync>,
+    /// Whether the update sets the entity's state outright, so applying it
+    /// again changes nothing: it always applies and brings this client's
+    /// count back to the shared one ([`resync_entity_update`]).
+    pub absolute: bool,
 }
 impl RelativeEntityUpdate {
     pub fn new(
@@ -51,7 +55,15 @@ impl RelativeEntityUpdate {
         Self {
             partial_world,
             update: Box::new(update),
+            absolute: false,
         }
+    }
+
+    /// The same update for one that sets the entity's state outright.
+    #[must_use]
+    pub fn absolute(mut self) -> Self {
+        self.absolute = true;
+        self
     }
 }
 
@@ -129,7 +141,51 @@ pub fn should_apply_entity_update(
 
         return true;
     }
+    // count the update all the same, so this client stays in step with the
+    // shared count and can take over applying when the client that applies
+    // stops getting the entity's updates
+    partial_entity_infos
+        .updates_received
+        .insert(*minecraft_entity_id, this_client_updates_received.unwrap_or(0) + 1);
     false
+}
+
+/// Whether an update that sets an entity's state outright (an absolute
+/// position) may be applied by this client: always, but for a local entity,
+/// as applying it again changes nothing. It sets this client's count to the
+/// shared one, so a client that missed updates (the entity out of its view for
+/// a while) can apply relative updates again; without it, an entity whose
+/// updates only such clients still got stood still in the shared world while
+/// it moved on the server.
+pub fn resync_entity_update(
+    commands: &mut Commands,
+    partial_world: &mut PartialWorld,
+    entity: Entity,
+    entity_update_query: EntityUpdateQuery,
+) -> bool {
+    let partial_entity_infos = &mut partial_world.entity_infos;
+    if Some(entity) == partial_entity_infos.owner_entity {
+        return true;
+    }
+    let Ok((minecraft_entity_id, updates_received, local_entity)) = entity_update_query.get(entity)
+    else {
+        debug!("called resync_entity_update on an entity with missing components {entity:?}");
+        return false;
+    };
+    if local_entity.is_some() {
+        return false;
+    }
+    let shared = match updates_received {
+        Some(updates_received) => **updates_received,
+        None => {
+            commands.entity(entity).insert(UpdatesReceived(1));
+            1
+        }
+    };
+    partial_entity_infos
+        .updates_received
+        .insert(*minecraft_entity_id, shared);
+    true
 }
 
 impl EntityCommand for RelativeEntityUpdate {
@@ -140,14 +196,15 @@ impl EntityCommand for RelativeEntityUpdate {
         let mut should_update = false;
         let entity = entity_mut.id();
 
+        let absolute = self.absolute;
         entity_mut.world_scope(|ecs| {
             as_system::<(Commands, EntityUpdateQuery)>(ecs, |(mut commands, query)| {
-                should_update = should_apply_entity_update(
-                    &mut commands,
-                    &mut partial_world.write(),
-                    entity,
-                    query,
-                );
+                let gate = if absolute {
+                    resync_entity_update
+                } else {
+                    should_apply_entity_update
+                };
+                should_update = gate(&mut commands, &mut partial_world.write(), entity, query);
             });
         });
 

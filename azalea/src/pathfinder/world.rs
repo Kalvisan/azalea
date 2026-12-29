@@ -24,6 +24,10 @@ use super::{mining::MiningCache, positions::RelBlockPos};
 use crate::pathfinder::positions::SmallChunkSectionPos;
 
 const MAX_VIEW_DISTANCE: usize = 32;
+/// The height of a carpet, in blocks.
+const FLOOR_COVERING_HEIGHT: f64 = 1. / 16.;
+/// The number of blocks in one layer of a section.
+const BLOCKS_PER_LAYER: usize = 16 * 16;
 
 /// An efficient representation of the world used for the pathfinder.
 pub struct CachedWorld {
@@ -240,7 +244,9 @@ impl CachedWorld {
     }
 
     fn calculate_bitsets_for_section(&self, section_pos: SmallChunkSectionPos) -> CachedSection {
-        let bitsets = self
+        // floor coverings in the lowest layer, which lie on the section below
+        let mut lowest_coverings = Vec::new();
+        let mut bitsets = self
             .with_section(section_pos, |section| {
                 let mut bitsets = SectionBitsets {
                     passable: FastFixedBitSet::<4096>::new(),
@@ -252,7 +258,15 @@ impl CachedWorld {
                 for i in 0..4096 {
                     let block_state = section.get_at_index(i);
                     if is_block_state_passable(block_state) {
-                        bitsets.passable.set(i);
+                        if !is_floor_covering(block_state) {
+                            bitsets.passable.set(i);
+                        } else if i < BLOCKS_PER_LAYER {
+                            lowest_coverings.push(i);
+                        } else if is_block_state_standable(
+                            section.get_at_index(i - BLOCKS_PER_LAYER),
+                        ) {
+                            bitsets.passable.set(i);
+                        }
                     }
                     if is_block_state_solid(block_state) {
                         bitsets.solid.set(i);
@@ -267,6 +281,17 @@ impl CachedWorld {
                 Box::new(bitsets)
             })
             .unwrap_or_default();
+
+        for i in lowest_coverings {
+            let covering = BlockPos::new(
+                section_pos.x as i32 * 16 + (i % 16) as i32,
+                section_pos.y as i32 * 16,
+                section_pos.z as i32 * 16 + (i / 16) as i32,
+            );
+            if is_block_state_standable(self.get_block_state_at_pos(covering.down(1))) {
+                bitsets.passable.set(i);
+            }
+        }
 
         CachedSection {
             pos: section_pos,
@@ -610,6 +635,9 @@ fn calculate_cached_mining_costs_index(pos: RelBlockPos) -> usize {
 }
 
 /// Whether our client could pass through this block.
+///
+/// A floor covering, such as a carpet, counts as passable. It only is when it
+/// lies on a block that carries the body, which the caller has to check.
 pub fn is_block_state_passable(block_state: BlockState) -> bool {
     // i already tried optimizing this by having it cache in an IntMap/FxHashMap
     // but it wasn't measurably faster
@@ -618,7 +646,7 @@ pub fn is_block_state_passable(block_state: BlockState) -> bool {
         // fast path
         return true;
     }
-    if !block_state.is_collision_shape_empty() {
+    if !block_state.is_collision_shape_empty() && !is_floor_covering(block_state) {
         return false;
     }
     let registry_block = BlockKind::from(block_state);
@@ -656,6 +684,17 @@ pub fn is_block_state_passable(block_state: BlockState) -> bool {
     }
 
     true
+}
+
+/// Whether the block is a layer so thin that a body walks onto it as if it
+/// weren't there, such as a carpet.
+fn is_floor_covering(block_state: BlockState) -> bool {
+    !block_state.is_collision_shape_empty()
+        && !block_state.is_collision_shape_full()
+        && block_state
+            .collision_shape(BlockPos::default())
+            .bounds()
+            .is_some_and(|bounds| bounds.max.y <= FLOOR_COVERING_HEIGHT)
 }
 
 /// Whether this block has a solid hitbox at the top (i.e. we can stand on it

@@ -287,6 +287,15 @@ pub struct Physics {
     on_ground: bool,
     last_on_ground: bool,
 
+    /// The block the entity stood on after its last move
+    /// (`Entity.mainSupportingBlockPos`): of the blocks under its feet, the one
+    /// whose centre is nearest its position. Friction, the jump factor and fall
+    /// effects read this block, not the one under the position.
+    pub main_supporting_block_pos: Option<BlockPos>,
+    /// Whether the entity was on the ground with no block under its feet at
+    /// the last supporting block check (`Entity.onGroundNoBlocks`).
+    pub on_ground_no_blocks: bool,
+
     /// The number of ticks until we jump again, if the jump key is being held.
     ///
     /// This must be 0 for us to be able to jump. Sets to 10 when we do a jump
@@ -318,6 +327,12 @@ pub struct Physics {
     pub fall_distance: f64,
     // TODO: implement remaining_fire_ticks
     pub remaining_fire_ticks: i32,
+
+    /// The multiplier the next move is scaled by because the entity is stuck in a block (a cobweb, a sweet berry
+    /// bush), set when it moves inside one and cleared by the next move.
+    ///
+    /// In Mojmap, this is `Entity.stuckSpeedMultiplier`.
+    pub stuck_speed_multiplier: Vec3,
 }
 
 impl Physics {
@@ -334,6 +349,8 @@ impl Physics {
 
             on_ground: false,
             last_on_ground: false,
+            main_supporting_block_pos: None,
+            on_ground_no_blocks: false,
 
             no_jump_delay: 0,
 
@@ -353,6 +370,8 @@ impl Physics {
 
             fall_distance: 0.,
             remaining_fire_ticks: 0,
+
+            stuck_speed_multiplier: Vec3::ZERO,
         }
     }
 
@@ -378,6 +397,13 @@ impl Physics {
 
     pub fn reset_fall_distance(&mut self) {
         self.fall_distance = 0.;
+    }
+    /// Makes the next move scaled by `multiplier`, as a block the entity is inside slows it, and forgets its fall.
+    ///
+    /// In Mojmap, this is `Entity.makeStuckInBlock`.
+    pub fn make_stuck_in_block(&mut self, multiplier: Vec3) {
+        self.reset_fall_distance();
+        self.stuck_speed_multiplier = multiplier;
     }
     pub fn clear_fire(&mut self) {
         self.remaining_fire_ticks = 0;
