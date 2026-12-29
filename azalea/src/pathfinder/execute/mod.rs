@@ -449,15 +449,15 @@ pub fn recalculate_near_end_of_path(
             continue;
         };
 
-        // start recalculating if the path ends soon. 50 is arbitrary, that's
-        // just to make us recalculate once when we start nearing the
-        // end. this doesn't account for skipping nodes, though...
+        // extend a partial path from its end once it has at most 50 nodes left,
+        // so the next stretch is ready before this one is walked, and once more
+        // near the end if that found nothing. nodes can be skipped, so the
+        // length isn't compared for equality
+        let nodes_left = executing_path.path.len();
+        let path_end = executing_path.path.back().map(|edge| edge.movement.target);
+        let is_first_extension = path_end.is_some() && executing_path.extended_from != path_end;
 
-        // TODO: have a variable to store whether we've recalculated, and then
-        // check that `&& path.len() <= 50` to see if we should
-        // recalculate.
-
-        if (executing_path.path.len() == 50 || executing_path.path.len() < 5)
+        if (nodes_left < 5 || (nodes_left <= 50 && is_first_extension))
             && !pathfinder.is_calculating
             && executing_path.is_path_partial
             // don't recalculate if we're already planning on switching to a different path
@@ -471,7 +471,7 @@ pub fn recalculate_near_end_of_path(
                         executing_path.is_path_partial
                     );
 
-                    opts.min_timeout = if executing_path.path.len() == 50 {
+                    opts.min_timeout = if nodes_left > 25 {
                         // we have quite some time until the node is reached,
                         // soooo we might as well burn some cpu cycles to get a
                         // good path
@@ -482,6 +482,7 @@ pub fn recalculate_near_end_of_path(
 
                     goto_events.write(GotoEvent { entity, goal, opts });
                     pathfinder.is_calculating = true;
+                    executing_path.extended_from = path_end;
 
                     if executing_path.path.is_empty() {
                         if let Some(new_path) = executing_path.queued_path.take() {

@@ -130,6 +130,9 @@ pub struct ExecutingPath {
     // and our ticks take a while
     pub ticks_since_last_node_reached: usize,
     pub is_path_partial: bool,
+    /// The end of the path when a search to extend it was last started, so
+    /// that a path is extended once from each end it has.
+    pub extended_from: Option<BlockPos>,
 }
 impl ExecutingPath {
     pub fn is_empty_queued_path(&self) -> bool {
@@ -747,6 +750,7 @@ pub fn path_found_listener(
                     last_reached_node: event.start,
                     ticks_since_last_node_reached: 0,
                     is_path_partial: event.is_partial,
+                    extended_from: None,
                 });
                 debug!(
                     "set path to {:?}",
