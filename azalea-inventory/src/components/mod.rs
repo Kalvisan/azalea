@@ -1,3 +1,4 @@
+mod predicate;
 mod profile;
 
 use core::f64;
@@ -29,6 +30,7 @@ use azalea_registry::{
     data::{self, BannerPatternKind, DamageKind, Enchantment, TrimMaterial, TrimPattern},
     identifier::Identifier,
 };
+pub use predicate::*;
 pub use profile::*;
 use serde::{Serialize, Serializer, ser::SerializeMap};
 use simdnbt::owned::{Nbt, NbtCompound};
@@ -386,7 +388,7 @@ pub struct Enchantments {
     pub levels: HashMap<Enchantment, i32>,
 }
 
-#[derive(AzBuf, Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum BlockStateValueMatcher {
     Exact {
         value: String,
@@ -395,6 +397,34 @@ pub enum BlockStateValueMatcher {
         min: Option<String>,
         max: Option<String>,
     },
+}
+impl AzBuf for BlockStateValueMatcher {
+    fn azalea_read(buf: &mut Cursor<&[u8]>) -> Result<Self, BufReadError> {
+        // vanilla writes this as an either, where true is the first one
+        Ok(if bool::azalea_read(buf)? {
+            Self::Exact {
+                value: AzBuf::azalea_read(buf)?,
+            }
+        } else {
+            Self::Range {
+                min: AzBuf::azalea_read(buf)?,
+                max: AzBuf::azalea_read(buf)?,
+            }
+        })
+    }
+    fn azalea_write(&self, buf: &mut impl io::Write) -> io::Result<()> {
+        match self {
+            Self::Exact { value } => {
+                true.azalea_write(buf)?;
+                value.azalea_write(buf)
+            }
+            Self::Range { min, max } => {
+                false.azalea_write(buf)?;
+                min.azalea_write(buf)?;
+                max.azalea_write(buf)
+            }
+        }
+    }
 }
 
 #[derive(AzBuf, Clone, Debug, PartialEq, Serialize)]
@@ -411,6 +441,8 @@ pub struct BlockPredicate {
     pub properties: Option<Vec<BlockStatePropertyMatcher>>,
     #[serde(skip_serializing_if = "is_default")]
     pub nbt: Option<NbtCompound>,
+    #[serde(flatten)]
+    pub components: DataComponentMatchers,
 }
 
 #[derive(AzBuf, Clone, Debug, PartialEq, Serialize)]
