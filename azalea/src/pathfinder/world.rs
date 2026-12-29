@@ -24,6 +24,8 @@ use super::{mining::MiningCache, positions::RelBlockPos};
 use crate::pathfinder::positions::SmallChunkSectionPos;
 
 const MAX_VIEW_DISTANCE: usize = 32;
+/// The height of a carpet, in blocks.
+const FLOOR_COVERING_HEIGHT: f64 = 1. / 16.;
 
 /// An efficient representation of the world used for the pathfinder.
 pub struct CachedWorld {
@@ -618,7 +620,7 @@ pub fn is_block_state_passable(block_state: BlockState) -> bool {
         // fast path
         return true;
     }
-    if !block_state.is_collision_shape_empty() {
+    if !block_state.is_collision_shape_empty() && !is_floor_covering(block_state) {
         return false;
     }
     let registry_block = BlockKind::from(block_state);
@@ -656,6 +658,16 @@ pub fn is_block_state_passable(block_state: BlockState) -> bool {
     }
 
     true
+}
+
+/// Whether the block is a layer so thin that a body walks onto it as if it
+/// weren't there, such as a carpet.
+fn is_floor_covering(block_state: BlockState) -> bool {
+    !block_state.is_collision_shape_full()
+        && block_state
+            .collision_shape(BlockPos::default())
+            .bounds()
+            .is_some_and(|bounds| bounds.max.y <= FLOOR_COVERING_HEIGHT)
 }
 
 /// Whether this block has a solid hitbox at the top (i.e. we can stand on it
