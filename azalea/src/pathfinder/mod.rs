@@ -38,7 +38,11 @@ use std::{
 };
 
 use astar::Edge;
-use azalea_client::{StartWalkEvent, inventory::InventorySystems, movement::MoveEventsSystems};
+use azalea_client::{
+    StartWalkEvent,
+    inventory::InventorySystems,
+    movement::{MoveEventsSystems, ServerTeleported},
+};
 use azalea_core::{
     position::{BlockPos, Vec3},
     tick::GameTick,
@@ -462,6 +466,10 @@ pub fn goto_listener(
                     .movement
                     .target;
             }
+        } else {
+            // the search starts from where the server last put us, so the new path
+            // doesn't have to be patched for that
+            commands.entity(entity).remove::<ServerTeleported>();
         }
 
         if start == cur_pos {

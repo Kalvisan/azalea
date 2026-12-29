@@ -198,14 +198,20 @@ pub fn patch_path(
 
     let mut is_patch_complete = false;
     if let Some(path_found_event) = path_found_event {
-        if let Some(found_path_patch) = path_found_event.path
-            && !found_path_patch.is_empty()
-        {
+        if let Some(found_path_patch) = path_found_event.path {
             new_path.extend(found_path_patch);
 
             if !path_found_event.is_partial {
-                new_path.extend(executing_path.path.iter().skip(*patch_nodes.end()).cloned());
-                is_patch_complete = true;
+                // the patch already ends on the last node of the range
+                new_path.extend(
+                    executing_path
+                        .path
+                        .iter()
+                        .skip(*patch_nodes.end() + 1)
+                        .cloned(),
+                );
+                // an empty path has to be calculated again
+                is_patch_complete = !new_path.is_empty();
                 debug!("the patch is not partial :)");
             } else {
                 debug!("the patch is partial, throwing away rest of path :(");
