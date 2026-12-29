@@ -384,3 +384,36 @@ fn test_teleport_before_goto_is_not_patched() {
     }
     assert_eq!(BlockPos::from(simulation.position()), BlockPos::new(0, 71, 3));
 }
+
+#[test]
+fn test_partial_path_is_extended_in_time() {
+    let mut partial_chunks = PartialChunkStorage::default();
+    let floor = (0..=40)
+        .map(|z| BlockPos::new(0, 70, z))
+        .collect::<Vec<_>>();
+    let mut simulation = setup_blockposgoal_simulation(
+        &mut partial_chunks,
+        BlockPos::new(0, 71, 0),
+        BlockPos::new(0, 71, 200),
+        &floor,
+    );
+    wait_until_bot_starts_moving(&mut simulation);
+
+    let mut extensions = vec![];
+    for _ in 0..300 {
+        simulation.tick();
+        let Some(path) = simulation.app.world().get::<ExecutingPath>(simulation.entity) else {
+            break;
+        };
+        if path.extended_from.is_some() && extensions.last() != Some(&path.extended_from) {
+            extensions.push(path.extended_from);
+        }
+        assert!(
+            path.path.len() > 20 || path.path.is_empty() || path.extended_from.is_some(),
+            "{} nodes left and nothing searched for",
+            path.path.len()
+        );
+    }
+    let end = BlockPos::new(0, 71, 40);
+    assert_eq!(extensions, [Some((end, false)), Some((end, true))]);
+}

@@ -182,6 +182,7 @@ pub fn patch_path(
 
     // this is necessary in case we interrupted another ongoing path calculation
     pathfinder.is_calculating = false;
+    executing_path.extended_from = None;
 
     debug!("obstruction patch: {path_found_event:?}");
 
