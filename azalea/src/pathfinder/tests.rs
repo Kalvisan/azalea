@@ -7,7 +7,8 @@ use std::{
 
 use azalea_block::BlockState;
 use azalea_client::movement::ServerTeleported;
-use azalea_core::position::{BlockPos, ChunkPos};
+use azalea_core::position::{BlockPos, ChunkPos, Vec3};
+use azalea_entity::{Physics, Position};
 use azalea_registry::builtin::BlockKind;
 use azalea_world::{Chunk, ChunkStorage, PartialChunkStorage};
 
@@ -427,6 +428,79 @@ fn test_partial_path_is_extended_in_time() {
     // the second search is left out if the first one is still running by then
     assert_eq!(extensions.first(), Some(&Some((end, false))));
     assert!(extensions.len() <= 2, "searched too often: {extensions:?}");
+}
+
+#[test]
+fn test_teleport_into_the_air_is_patched_after_landing() {
+    let mut partial_chunks = PartialChunkStorage::default();
+    let mut simulation = setup_flat_walk(&mut partial_chunks, 45);
+    let entity = simulation.entity;
+
+    let above = BlockPos::new(0, 76, 2).center_bottom();
+    let mut player = simulation.app.world_mut().entity_mut(entity);
+    **player.get_mut::<Position>().unwrap() = above;
+    let mut physics = player.get_mut::<Physics>().unwrap();
+    physics.set_on_ground(false);
+    physics.velocity = Vec3::ZERO;
+    player.insert(ServerTeleported);
+
+    let mut ticks_in_air = 0;
+    for _ in 0..40 {
+        simulation.tick();
+        if simulation.physics().on_ground() {
+            break;
+        }
+        ticks_in_air += 1;
+        let world = simulation.app.world();
+        assert!(world.get::<ServerTeleported>(entity).is_some());
+        assert!(!world.get::<ExecutingPath>(entity).unwrap().path.is_empty());
+    }
+    assert!(ticks_in_air > 5, "only {ticks_in_air} ticks in the air");
+    let landed = simulation.position();
+    assert!(
+        (landed.z - above.z).abs() < 0.5,
+        "walked on in the air to {landed:?}"
+    );
+
+    simulation.tick();
+    simulation.tick();
+    assert!(
+        simulation
+            .app
+            .world()
+            .get::<ServerTeleported>(entity)
+            .is_none()
+    );
+    for _ in 0..240 {
+        simulation.tick();
+    }
+    assert_eq!(
+        BlockPos::from(simulation.position()),
+        BlockPos::new(0, 71, 45)
+    );
+}
+
+#[test]
+fn test_patch_that_drops_an_extension_leaves_the_path_partial() {
+    let mut partial_chunks = PartialChunkStorage::default();
+    let mut simulation = setup_flat_walk(&mut partial_chunks, 45);
+    let entity = simulation.entity;
+
+    // an extension that reaches the goal was found while the server moved us
+    let mut player = simulation.app.world_mut().entity_mut(entity);
+    let mut executing_path = player.get_mut::<ExecutingPath>().unwrap();
+    let whole = executing_path.path.clone();
+    executing_path.path.truncate(20);
+    executing_path.queued_path = Some(whole);
+    executing_path.is_path_partial = false;
+    player.insert(ServerTeleported);
+    simulation.tick();
+
+    let world = simulation.app.world();
+    assert!(world.get::<ServerTeleported>(entity).is_none());
+    let executing_path = world.get::<ExecutingPath>(entity).unwrap();
+    assert!(executing_path.is_path_partial);
+    assert_simulation_reaches(&mut simulation, 240, BlockPos::new(0, 71, 45));
 }
 
 #[test]
