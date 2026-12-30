@@ -78,6 +78,8 @@ pub fn tick_execute_path(
         Option<&Mining>,
         &WorldHolder,
         &Inventory,
+        Option<&OnClimbable>,
+        Has<ServerTeleported>,
     )>,
     mut look_at_events: MessageWriter<LookAtEvent>,
     mut sprint_events: MessageWriter<StartSprintEvent>,
@@ -85,10 +87,29 @@ pub fn tick_execute_path(
     mut jump_events: MessageWriter<JumpEvent>,
     mut start_mining_events: MessageWriter<StartMiningBlockEvent>,
 ) {
-    for (entity, mut executing_path, position, physics, mining, world_holder, inventory) in
-        &mut query
+    for (
+        entity,
+        mut executing_path,
+        position,
+        physics,
+        mining,
+        world_holder,
+        inventory,
+        on_climbable,
+        is_teleported,
+    ) in &mut query
     {
         executing_path.ticks_since_last_node_reached += 1;
+
+        if is_teleported && is_airborne(physics, on_climbable, &executing_path) {
+            // the path is patched once we land, until then it leads from
+            // somewhere we aren't anymore
+            walk_events.write(StartWalkEvent {
+                entity,
+                direction: WalkDirection::None,
+            });
+            continue;
+        }
 
         if let Some(edge) = executing_path.path.front() {
             let mut ctx = ExecuteCtx {
@@ -257,6 +278,20 @@ pub fn check_node_reached(
 /// flying or levitating can't hold a patch back forever.
 const AIRBORNE_PATCH_TICKS: usize = 4 * 20;
 
+/// Whether we're in the air with nothing to hold on to. A path can't be patched
+/// from there, so that waits until we land.
+fn is_airborne(
+    physics: &Physics,
+    on_climbable: Option<&OnClimbable>,
+    executing_path: &ExecutingPath,
+) -> bool {
+    !physics.on_ground()
+        && !physics.is_in_water()
+        && !physics.is_in_lava()
+        && !on_climbable.is_some_and(|c| **c)
+        && executing_path.ticks_since_last_node_reached < AIRBORNE_PATCH_TICKS
+}
+
 #[allow(clippy::type_complexity)]
 pub fn timeout_movement(
     mut query: Query<(
@@ -291,20 +326,16 @@ pub fn timeout_movement(
         teleported,
     ) in &mut query
     {
-        // a path can't be patched from a block in the air, so wait until we
-        // land
-        let is_airborne = !physics.on_ground()
-            && !physics.is_in_water()
-            && !physics.is_in_lava()
-            && !on_climbable.is_some_and(|c| **c)
-            && executing_path.ticks_since_last_node_reached < AIRBORNE_PATCH_TICKS;
-        if is_airborne {
+        if is_airborne(physics, on_climbable, &executing_path) {
             continue;
         }
 
         if teleported.is_some() {
-            commands.entity(entity).remove::<ServerTeleported>();
-            if !executing_path.path.is_empty() && !pathfinder.is_calculating {
+            if executing_path.path.is_empty() {
+                commands.entity(entity).remove::<ServerTeleported>();
+            } else if !pathfinder.is_calculating {
+                // while a search runs, the patch waits for it to end
+                commands.entity(entity).remove::<ServerTeleported>();
                 warn!(
                     "the server moved the player, patching the path from {}",
                     **position
