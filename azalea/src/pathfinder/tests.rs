@@ -361,3 +361,30 @@ fn test_patched_path_repeats_no_node() {
         BlockPos::new(0, 71, 45)
     );
 }
+
+#[test]
+fn test_teleport_before_goto_is_not_patched() {
+    let mut partial_chunks = PartialChunkStorage::default();
+    let mut simulation = setup_blockposgoal_simulation(
+        &mut partial_chunks,
+        BlockPos::new(0, 71, 0),
+        BlockPos::new(0, 71, 3),
+        &(0..=3).map(|z| BlockPos::new(0, 70, z)).collect::<Vec<_>>(),
+    );
+    let entity = simulation.entity;
+    simulation
+        .app
+        .world_mut()
+        .entity_mut(entity)
+        .insert(ServerTeleported);
+    // the walk has no path to patch yet
+    simulation.tick();
+    assert!(
+        simulation
+            .app
+            .world()
+            .get::<ServerTeleported>(entity)
+            .is_none()
+    );
+    assert_simulation_reaches(&mut simulation, 40, BlockPos::new(0, 71, 3));
+}
