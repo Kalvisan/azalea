@@ -438,6 +438,16 @@ fn patch_path_from_timeout(
     executing_path.ticks_since_last_node_reached = 0
 }
 
+/// The number of nodes left in a partial path at which it's extended.
+const EXTEND_AT_NODES: usize = 20;
+/// The number of nodes left at which it's tried once more if that failed.
+const NEAR_END_NODES: usize = 5;
+/// The time that an extension may be searched for per node left, about half of
+/// what sprinting over the node takes.
+const WALK_TIME_PER_NODE: Duration = Duration::from_millis(100);
+/// Shorter searches give paths that end too soon to be useful.
+const SHORTEST_EXTENSION_SEARCH: Duration = Duration::from_millis(300);
+
 pub fn recalculate_near_end_of_path(
     mut query: Query<(Entity, &mut Pathfinder, &mut ExecutingPath)>,
     mut walk_events: MessageWriter<StartWalkEvent>,
@@ -449,15 +459,19 @@ pub fn recalculate_near_end_of_path(
             continue;
         };
 
-        // start recalculating if the path ends soon. 50 is arbitrary, that's
-        // just to make us recalculate once when we start nearing the
-        // end. this doesn't account for skipping nodes, though...
+        // a path that isn't partial is never extended, and a search from the
+        // same end isn't repeated every tick when it finds nothing new. nodes
+        // can be skipped, so the length isn't compared for equality
+        let nodes_left = executing_path.path.len();
+        let is_near_end = nodes_left < NEAR_END_NODES;
+        let path_end = executing_path.path.back().map(|edge| edge.movement.target);
+        let is_extension_due = match (path_end, executing_path.extended_from) {
+            (Some(end), Some((from, was_near_end))) if end == from => is_near_end && !was_near_end,
+            (Some(_), _) => nodes_left <= EXTEND_AT_NODES,
+            (None, _) => true,
+        };
 
-        // TODO: have a variable to store whether we've recalculated, and then
-        // check that `&& path.len() <= 50` to see if we should
-        // recalculate.
-
-        if (executing_path.path.len() == 50 || executing_path.path.len() < 5)
+        if is_extension_due
             && !pathfinder.is_calculating
             && executing_path.is_path_partial
             // don't recalculate if we're already planning on switching to a different path
@@ -471,17 +485,16 @@ pub fn recalculate_near_end_of_path(
                         executing_path.is_path_partial
                     );
 
-                    opts.min_timeout = if executing_path.path.len() == 50 {
-                        // we have quite some time until the node is reached,
-                        // soooo we might as well burn some cpu cycles to get a
-                        // good path
-                        PathfinderTimeout::Time(Duration::from_secs(5))
-                    } else {
-                        PathfinderTimeout::Time(Duration::from_secs(1))
-                    };
+                    // the search has to end before the last node is reached,
+                    // or we'd have to wait there
+                    let time_left = WALK_TIME_PER_NODE * nodes_left as u32;
+                    opts.extension_timeout = Some(PathfinderTimeout::Time(
+                        time_left.max(SHORTEST_EXTENSION_SEARCH),
+                    ));
 
                     goto_events.write(GotoEvent { entity, goal, opts });
                     pathfinder.is_calculating = true;
+                    executing_path.extended_from = path_end.map(|end| (end, is_near_end));
 
                     if executing_path.path.is_empty() {
                         if let Some(new_path) = executing_path.queued_path.take() {

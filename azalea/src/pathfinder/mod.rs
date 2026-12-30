@@ -134,6 +134,12 @@ pub struct ExecutingPath {
     // and our ticks take a while
     pub ticks_since_last_node_reached: usize,
     pub is_path_partial: bool,
+    /// The end of the path that was last searched on from, and whether that
+    /// search was the one near the end.
+    ///
+    /// Each end is searched on from once in time, and once more near the end if
+    /// that found nothing.
+    pub extended_from: Option<(BlockPos, bool)>,
 }
 impl ExecutingPath {
     pub fn is_empty_queued_path(&self) -> bool {
@@ -356,8 +362,14 @@ pub fn goto_listener(
 
         // we store the goal so it can be recalculated later if necessary
         pathfinder.goal = Some(event.goal.clone());
-        pathfinder.opts = Some(event.opts.clone());
+        let mut opts = event.opts.clone();
+        let extension_timeout = opts.extension_timeout.take();
+        pathfinder.opts = Some(opts.clone());
         pathfinder.is_calculating = true;
+        let is_extension = extension_timeout.is_some();
+        if let Some(extension_timeout) = extension_timeout {
+            opts.min_timeout = extension_timeout;
+        }
 
         let world_lock = worlds
             .get(world_name)
@@ -376,13 +388,17 @@ pub fn goto_listener(
         };
 
         let custom_state = custom_state.cloned().unwrap_or_default();
-        let opts = event.opts.clone();
 
         // if we're executing a path, this might get replaced with something
         // else
         let mut start = cur_pos;
 
         if let Some(mut executing_path) = executing_path {
+            if !is_extension {
+                // the end of the path wasn't searched on from for this goal yet
+                executing_path.extended_from = None;
+            }
+
             // first try calculating the path instantly, which allows us to
             // react quickly for easy paths (but we'll fall back to spawning a
             // thread if this fails)
@@ -755,6 +771,7 @@ pub fn path_found_listener(
                     last_reached_node: event.start,
                     ticks_since_last_node_reached: 0,
                     is_path_partial: event.is_partial,
+                    extended_from: None,
                 });
                 debug!(
                     "set path to {:?}",

@@ -12,7 +12,7 @@ use azalea_registry::builtin::BlockKind;
 use azalea_world::{Chunk, ChunkStorage, PartialChunkStorage};
 
 use super::{
-    ExecutingPath, GotoEvent,
+    ExecutingPath, GotoEvent, Pathfinder,
     astar::PathfinderTimeout,
     goals::BlockPosGoal,
     moves,
@@ -44,6 +44,7 @@ fn setup_blockposgoal_simulation(
             retry_on_no_path: true,
             min_timeout: PathfinderTimeout::Nodes(1_000_000),
             max_timeout: PathfinderTimeout::Nodes(5_000_000),
+            extension_timeout: None,
         },
     });
     simulation
@@ -387,4 +388,105 @@ fn test_teleport_before_goto_is_not_patched() {
             .is_none()
     );
     assert_simulation_reaches(&mut simulation, 40, BlockPos::new(0, 71, 3));
+}
+
+#[test]
+fn test_partial_path_is_extended_in_time() {
+    let mut partial_chunks = PartialChunkStorage::default();
+    let floor = (0..=40)
+        .map(|z| BlockPos::new(0, 70, z))
+        .collect::<Vec<_>>();
+    let mut simulation = setup_blockposgoal_simulation(
+        &mut partial_chunks,
+        BlockPos::new(0, 71, 0),
+        BlockPos::new(0, 71, 200),
+        &floor,
+    );
+    wait_until_bot_starts_moving(&mut simulation);
+
+    let mut extensions = vec![];
+    for _ in 0..300 {
+        simulation.tick();
+        let Some(path) = simulation
+            .app
+            .world()
+            .get::<ExecutingPath>(simulation.entity)
+        else {
+            break;
+        };
+        if path.extended_from.is_some() && extensions.last() != Some(&path.extended_from) {
+            extensions.push(path.extended_from);
+        }
+        assert!(
+            path.path.len() > 20 || path.path.is_empty() || path.extended_from.is_some(),
+            "{} nodes left and nothing searched for",
+            path.path.len()
+        );
+    }
+    let end = BlockPos::new(0, 71, 40);
+    // the second search is left out if the first one is still running by then
+    assert_eq!(extensions.first(), Some(&Some((end, false))));
+    assert!(extensions.len() <= 2, "searched too often: {extensions:?}");
+}
+
+#[test]
+fn test_extended_path_is_joined_without_a_stop() {
+    let mut partial_chunks = PartialChunkStorage::default();
+    // too wide to jump over, and filled once the first path was found
+    let gap = 60..=66;
+    let floor = (0..=120)
+        .filter(|z| !gap.contains(z))
+        .map(|z| BlockPos::new(0, 70, z))
+        .collect::<Vec<_>>();
+    let mut simulation =
+        setup_simulation_world(&mut partial_chunks, BlockPos::new(0, 71, 0), &floor, &[]);
+    let entity = simulation.entity;
+    simulation.app.world_mut().write_message(GotoEvent {
+        entity,
+        goal: Arc::new(BlockPosGoal(BlockPos::new(0, 71, 120))),
+        opts: PathfinderOpts {
+            successors_fn: moves::default_move,
+            allow_mining: false,
+            retry_on_no_path: true,
+            min_timeout: PathfinderTimeout::Nodes(50),
+            max_timeout: PathfinderTimeout::Nodes(5_000_000),
+            extension_timeout: None,
+        },
+    });
+    wait_until_bot_starts_moving(&mut simulation);
+    let first = &simulation.app.world().get::<ExecutingPath>(entity).unwrap();
+    assert!(first.is_path_partial, "the first path was not partial");
+    for z in gap {
+        simulation
+            .world
+            .write()
+            .chunks
+            .set_block_state(BlockPos::new(0, 70, z), BlockKind::Stone.into());
+    }
+
+    let goal = BlockPos::new(0, 71, 120);
+    let mut last = simulation.position();
+    for _ in 0..900 {
+        simulation.tick();
+        thread::sleep(Duration::from_millis(1));
+        let now = simulation.position();
+        if BlockPos::from(now) == goal {
+            break;
+        }
+        assert!(now.z > last.z, "stood still or went back at {now:?}");
+        last = now;
+        if let Some(opts) = &simulation
+            .app
+            .world()
+            .get::<Pathfinder>(entity)
+            .unwrap()
+            .opts
+        {
+            assert!(
+                matches!(opts.min_timeout, PathfinderTimeout::Nodes(50)),
+                "an extension's timeout was kept"
+            );
+        }
+    }
+    assert_eq!(BlockPos::from(simulation.position()), goal);
 }
