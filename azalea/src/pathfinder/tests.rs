@@ -6,12 +6,13 @@ use std::{
 };
 
 use azalea_block::BlockState;
+use azalea_client::movement::ServerTeleported;
 use azalea_core::position::{BlockPos, ChunkPos};
 use azalea_registry::builtin::BlockKind;
 use azalea_world::{Chunk, ChunkStorage, PartialChunkStorage};
 
 use super::{
-    GotoEvent,
+    ExecutingPath, GotoEvent,
     astar::PathfinderTimeout,
     goals::BlockPosGoal,
     moves,
@@ -297,4 +298,66 @@ fn test_mine_through_non_colliding_block() {
     });
 
     assert_simulation_reaches(&mut simulation, 200, BlockPos::new(0, 70, 0));
+}
+
+/// A flat strip along z with a path from its start to its end under way.
+fn setup_flat_walk(partial_chunks: &mut PartialChunkStorage, length: i32) -> Simulation {
+    let floor = (0..=length)
+        .map(|z| BlockPos::new(0, 70, z))
+        .collect::<Vec<_>>();
+    let mut simulation = setup_blockposgoal_simulation(
+        partial_chunks,
+        BlockPos::new(0, 71, 0),
+        BlockPos::new(0, 71, length),
+        &floor,
+    );
+    wait_until_bot_starts_moving(&mut simulation);
+    simulation
+}
+
+#[test]
+fn test_patched_path_repeats_no_node() {
+    let mut partial_chunks = PartialChunkStorage::default();
+    let mut simulation = setup_flat_walk(&mut partial_chunks, 45);
+
+    let entity = simulation.entity;
+    simulation
+        .app
+        .world_mut()
+        .entity_mut(entity)
+        .insert(ServerTeleported);
+    simulation.tick();
+    assert!(
+        simulation
+            .app
+            .world()
+            .get::<ServerTeleported>(entity)
+            .is_none(),
+        "the path was not patched"
+    );
+
+    let executing_path = simulation
+        .app
+        .world()
+        .get::<ExecutingPath>(entity)
+        .expect("the walk should still be under way");
+    let nodes = executing_path
+        .path
+        .iter()
+        .map(|edge| edge.movement.target)
+        .collect::<Vec<_>>();
+    assert!(nodes.len() > 25, "the rest of the path was lost: {nodes:?}");
+    assert!(
+        nodes.windows(2).all(|pair| pair[0] != pair[1]),
+        "a node was repeated: {nodes:?}"
+    );
+    assert!(!executing_path.is_path_partial);
+
+    for _ in 0..240 {
+        simulation.tick();
+    }
+    assert_eq!(
+        BlockPos::from(simulation.position()),
+        BlockPos::new(0, 71, 45)
+    );
 }
