@@ -11,7 +11,7 @@ use azalea_client::{
     movement::ServerTeleported,
 };
 use azalea_core::{position::Vec3, tick::GameTick};
-use azalea_entity::{Physics, Position, inventory::Inventory};
+use azalea_entity::{OnClimbable, Physics, Position, inventory::Inventory};
 use azalea_physics::{PhysicsSystems, get_block_pos_below_that_affects_movement};
 use azalea_world::{WorldName, Worlds};
 use bevy_app::{App, Plugin};
@@ -78,6 +78,8 @@ pub fn tick_execute_path(
         Option<&Mining>,
         &WorldHolder,
         &Inventory,
+        Option<&OnClimbable>,
+        Has<ServerTeleported>,
     )>,
     mut look_at_events: MessageWriter<LookAtEvent>,
     mut sprint_events: MessageWriter<StartSprintEvent>,
@@ -85,10 +87,29 @@ pub fn tick_execute_path(
     mut jump_events: MessageWriter<JumpEvent>,
     mut start_mining_events: MessageWriter<StartMiningBlockEvent>,
 ) {
-    for (entity, mut executing_path, position, physics, mining, world_holder, inventory) in
-        &mut query
+    for (
+        entity,
+        mut executing_path,
+        position,
+        physics,
+        mining,
+        world_holder,
+        inventory,
+        on_climbable,
+        is_teleported,
+    ) in &mut query
     {
         executing_path.ticks_since_last_node_reached += 1;
+
+        if is_teleported && is_airborne(physics, on_climbable, &executing_path) {
+            // the path is patched once we land, until then it leads from
+            // somewhere we aren't anymore
+            walk_events.write(StartWalkEvent {
+                entity,
+                direction: WalkDirection::None,
+            });
+            continue;
+        }
 
         if let Some(edge) = executing_path.path.front() {
             let mut ctx = ExecuteCtx {
@@ -253,6 +274,24 @@ pub fn check_node_reached(
     }
 }
 
+/// How long we may be off the ground before the path is patched anyway, so that
+/// flying or levitating can't hold a patch back forever.
+const AIRBORNE_PATCH_TICKS: usize = 4 * 20;
+
+/// Whether we're in the air with nothing to hold on to. A path can't be patched
+/// from there, so that waits until we land.
+fn is_airborne(
+    physics: &Physics,
+    on_climbable: Option<&OnClimbable>,
+    executing_path: &ExecutingPath,
+) -> bool {
+    !physics.on_ground()
+        && !physics.is_in_water()
+        && !physics.is_in_lava()
+        && !on_climbable.is_some_and(|c| **c)
+        && executing_path.ticks_since_last_node_reached < AIRBORNE_PATCH_TICKS
+}
+
 #[allow(clippy::type_complexity)]
 pub fn timeout_movement(
     mut query: Query<(
@@ -260,6 +299,8 @@ pub fn timeout_movement(
         &mut Pathfinder,
         &mut ExecutingPath,
         &Position,
+        &Physics,
+        Option<&OnClimbable>,
         Option<&Mining>,
         &WorldName,
         &Inventory,
@@ -275,6 +316,8 @@ pub fn timeout_movement(
         mut pathfinder,
         mut executing_path,
         position,
+        physics,
+        on_climbable,
         mining,
         world_name,
         inventory,
@@ -283,9 +326,16 @@ pub fn timeout_movement(
         teleported,
     ) in &mut query
     {
+        if is_airborne(physics, on_climbable, &executing_path) {
+            continue;
+        }
+
         if teleported.is_some() {
-            commands.entity(entity).remove::<ServerTeleported>();
-            if !executing_path.path.is_empty() && !pathfinder.is_calculating {
+            if executing_path.path.is_empty() {
+                commands.entity(entity).remove::<ServerTeleported>();
+            } else if !pathfinder.is_calculating {
+                // while a search runs, the patch waits for it to end
+                commands.entity(entity).remove::<ServerTeleported>();
                 warn!(
                     "the server moved the player, patching the path from {}",
                     **position
@@ -335,6 +385,8 @@ pub fn timeout_movement(
                     "pathfinder went too far from path (xz_distance={xz_distance}/{xz_tolerance}, y_distance={y_distance}/{y_tolerance}, line is {start} to {end}, point at {}), trying to patch!",
                     **position
                 );
+                // this patch is for that too
+                commands.entity(entity).remove::<ServerTeleported>();
 
                 if let Some(mut simulating_path_state) = simulating_path_state {
                     // don't keep executing the simulation
@@ -405,7 +457,14 @@ fn patch_path_from_timeout(
     custom_state: Option<&CustomPathfinderState>,
     inventory: &Inventory,
 ) {
-    executing_path.queued_path = None;
+    if executing_path
+        .queued_path
+        .take()
+        .is_some_and(|queued| !queued.is_empty())
+    {
+        // the extension is thrown away, so the path no longer leads to the goal
+        executing_path.is_path_partial = true;
+    }
     let cur_pos = player_pos_to_block_pos(**position);
     executing_path.last_reached_node = cur_pos;
 
