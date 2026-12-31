@@ -425,6 +425,52 @@ impl BlockPos {
         BlockPos::between_closed(BlockPos::from(aabb.min), BlockPos::from(aabb.max))
     }
 
+    /// Every block `aabb` touches, in the order vanilla's
+    /// `BlockPos.betweenCornersInDirection` takes them for a body that moves
+    /// in `direction`.
+    pub fn between_corners_in_direction_aabb(aabb: &Aabb, direction: Vec3) -> Vec<BlockPos> {
+        BlockPos::between_corners_in_direction(
+            BlockPos::from(aabb.min),
+            BlockPos::from(aabb.max),
+            direction,
+        )
+    }
+
+    /// Every block between two corners, row by row upwards or downwards, and in
+    /// a row along the longer horizontal part of `direction` before the
+    /// shorter one, each from the side `direction` comes from.
+    pub fn between_corners_in_direction(
+        corner1: BlockPos,
+        corner2: BlockPos,
+        direction: Vec3,
+    ) -> Vec<BlockPos> {
+        let along = |a: i32, b: i32, towards: f64| -> Vec<i32> {
+            let (min, max) = (a.min(b), a.max(b));
+            if towards >= 0. {
+                (min..=max).collect()
+            } else {
+                (min..=max).rev().collect()
+            }
+        };
+        let xs = along(corner1.x, corner2.x, direction.x);
+        let ys = along(corner1.y, corner2.y, direction.y);
+        let zs = along(corner1.z, corner2.z, direction.z);
+
+        let mut result = Vec::with_capacity(xs.len() * ys.len() * zs.len());
+        for &y in &ys {
+            if direction.x.abs() < direction.z.abs() {
+                for &z in &zs {
+                    result.extend(xs.iter().map(|&x| BlockPos::new(x, y, z)));
+                }
+            } else {
+                for &x in &xs {
+                    result.extend(zs.iter().map(|&z| BlockPos::new(x, y, z)));
+                }
+            }
+        }
+        result
+    }
+
     pub fn between_closed(min: BlockPos, max: BlockPos) -> Vec<BlockPos> {
         assert!(min.x <= max.x);
         assert!(min.y <= max.y);

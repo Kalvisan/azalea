@@ -669,3 +669,193 @@ fn test_afk_pool() {
     );
     assert_eq!(loops_done, 1);
 }
+
+/// The vertical speed of a player after one tick in water where every block is
+/// a bubble column that drags down.
+fn vertical_speed_after_a_tick_in_bubble_columns(x: f64, z: f64) -> f64 {
+    let mut app = make_test_app();
+    let world_lock = insert_overworld(&mut app);
+    let mut partial_world = PartialWorld::default();
+
+    partial_world.chunks.set(
+        &ChunkPos { x: 0, z: 0 },
+        Some(Chunk::default()),
+        &mut world_lock.write().chunks,
+    );
+    let column = BlockState::from(azalea_block::blocks::BubbleColumn { drag: true });
+    for x in 0..4 {
+        for y in 66..76 {
+            for z in 0..4 {
+                world_lock
+                    .write()
+                    .chunks
+                    .set_block_state(BlockPos { x, y, z }, column);
+            }
+        }
+    }
+
+    let entity = app
+        .world_mut()
+        .spawn((
+            EntityBundle::new(
+                Uuid::nil(),
+                Vec3 { x, y: 70.1, z },
+                EntityKind::Player,
+                WorldName::new("minecraft:overworld"),
+            ),
+            MinecraftEntityId(0),
+            LocalEntity,
+            HasClientLoaded,
+        ))
+        .id();
+    app.world_mut().run_schedule(GameTick);
+    app.update();
+
+    app.world_mut().get::<Physics>(entity).unwrap().velocity.y
+}
+
+#[test]
+fn test_every_bubble_column_touched_pushes() {
+    // two blocks high in one column, then the same two in two columns side by
+    // side
+    let in_one = vertical_speed_after_a_tick_in_bubble_columns(1.5, 1.5);
+    let in_two = vertical_speed_after_a_tick_in_bubble_columns(2.0, 1.5);
+
+    assert!(
+        (in_two - in_one + 0.06).abs() < 1.0e-6,
+        "in one column {in_one}, in two {in_two}"
+    );
+}
+
+/// The vertical speed after one tick of a player that rises past the edge of
+/// the block at `column`, which holds a bubble column that drags down, and
+/// moves away from it sideways in the same tick.
+fn vertical_speed_after_passing(column: BlockPos) -> f64 {
+    let mut app = make_test_app();
+    let world_lock = insert_overworld(&mut app);
+    let mut partial_world = PartialWorld::default();
+
+    partial_world.chunks.set(
+        &ChunkPos { x: 0, z: 0 },
+        Some(Chunk::default()),
+        &mut world_lock.write().chunks,
+    );
+    world_lock.write().chunks.set_block_state(
+        column,
+        BlockState::from(azalea_block::blocks::BubbleColumn { drag: true }),
+    );
+
+    let entity = app
+        .world_mut()
+        .spawn((
+            EntityBundle::new(
+                Uuid::nil(),
+                Vec3 {
+                    x: 1.29,
+                    y: 70.15,
+                    z: 1.5,
+                },
+                EntityKind::Player,
+                WorldName::new("minecraft:overworld"),
+            ),
+            MinecraftEntityId(0),
+            LocalEntity,
+            HasClientLoaded,
+        ))
+        .id();
+    app.world_mut().get_mut::<Physics>(entity).unwrap().velocity = Vec3::new(0.1, 0.1, 0.);
+    app.world_mut().run_schedule(GameTick);
+    app.update();
+
+    app.world_mut().get::<Physics>(entity).unwrap().velocity.y
+}
+
+#[test]
+fn test_bubble_column_touched_on_the_way_pushes() {
+    // the head reaches y 72 before the body leaves x 0, so the block there is
+    // touched on the way though neither at the start nor at the end
+    let beside = vertical_speed_after_passing(BlockPos::new(0, 72, 1));
+    let away = vertical_speed_after_passing(BlockPos::new(8, 72, 8));
+
+    assert!(
+        (beside - away + 0.03).abs() < 1.0e-6,
+        "beside {beside}, away {away}"
+    );
+}
+
+/// The vertical speed after one tick of a player that sinks with its head over
+/// the surface of a bubble column that drags down.
+fn vertical_speed_sinking_at_the_surface() -> f64 {
+    let mut app = make_test_app();
+    let world_lock = insert_overworld(&mut app);
+    let mut partial_world = PartialWorld::default();
+
+    partial_world.chunks.set(
+        &ChunkPos { x: 0, z: 0 },
+        Some(Chunk::default()),
+        &mut world_lock.write().chunks,
+    );
+    let column = BlockState::from(azalea_block::blocks::BubbleColumn { drag: true });
+    for y in 66..76 {
+        world_lock
+            .write()
+            .chunks
+            .set_block_state(BlockPos { x: 1, y, z: 1 }, column);
+    }
+
+    let entity = app
+        .world_mut()
+        .spawn((
+            EntityBundle::new(
+                Uuid::nil(),
+                Vec3 {
+                    x: 1.5,
+                    y: 74.5,
+                    z: 1.5,
+                },
+                EntityKind::Player,
+                WorldName::new("minecraft:overworld"),
+            ),
+            MinecraftEntityId(0),
+            LocalEntity,
+            HasClientLoaded,
+        ))
+        .id();
+    app.world_mut().get_mut::<Physics>(entity).unwrap().velocity = Vec3::new(0., -0.34, 0.);
+    app.world_mut().run_schedule(GameTick);
+    app.update();
+
+    app.world_mut().get::<Physics>(entity).unwrap().velocity.y
+}
+
+#[test]
+fn test_sinking_body_touches_the_surface_of_a_bubble_column_first() {
+    // the block at the surface drags a body to -0.9 at most and those under it
+    // to -0.3, so the speed tells which came last; the order must hold every
+    // time
+    for _ in 0..20 {
+        let speed = vertical_speed_sinking_at_the_surface();
+        assert!((speed + 0.3).abs() < 1.0e-6, "sank at {speed}");
+    }
+}
+
+#[test]
+fn test_blocks_between_corners_follow_the_move() {
+    let blocks = BlockPos::between_corners_in_direction(
+        BlockPos::new(0, 0, 0),
+        BlockPos::new(1, 1, 1),
+        Vec3::new(0.1, -0.5, -0.2),
+    );
+    let expected = [
+        (0, 1, 1),
+        (1, 1, 1),
+        (0, 1, 0),
+        (1, 1, 0),
+        (0, 0, 1),
+        (1, 0, 1),
+        (0, 0, 0),
+        (1, 0, 0),
+    ]
+    .map(|(x, y, z)| BlockPos::new(x, y, z));
+    assert_eq!(blocks, expected);
+}

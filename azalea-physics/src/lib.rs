@@ -11,6 +11,7 @@ use std::collections::HashSet;
 
 use azalea_block::{BlockState, fluid_state::FluidState, properties};
 use azalea_core::{
+    aabb::Aabb,
     math,
     position::{BlockPos, Vec3},
     tick::GameTick,
@@ -217,13 +218,32 @@ pub fn apply_effects_from_blocks(
 
         // minecraft adds more entries to the list when the code is running on
         // the server
-        let movement_this_tick = [EntityMovement {
-            from: physics.old_position,
-            to: **position,
-        }];
+        let movement_this_tick = axis_steps(physics.old_position, **position);
 
         check_inside_blocks(&mut physics, dimensions, &world, &movement_this_tick);
     }
+}
+
+/// Splits a move into its steps along one axis each, in the order vanilla's
+/// `Entity.checkInsideBlocks` takes them: up or down, then the longer of the
+/// two horizontal ones. A body that crosses a block's edge touches blocks on
+/// the way that it no longer touches at the end.
+fn axis_steps(from: Vec3, to: Vec3) -> Vec<EntityMovement> {
+    let up = from.with_y(to.y);
+    let across = if (to.x - from.x).abs() < (to.z - from.z).abs() {
+        up.with_z(to.z)
+    } else {
+        up.with_x(to.x)
+    };
+    let steps: Vec<_> = [(from, up), (up, across), (across, to)]
+        .into_iter()
+        .filter(|(from, to)| from != to)
+        .map(|(from, to)| EntityMovement { from, to })
+        .collect();
+    if steps.is_empty() {
+        return vec![EntityMovement { from, to }];
+    }
+    steps
 }
 
 fn check_inside_blocks(
@@ -233,9 +253,12 @@ fn check_inside_blocks(
     movements: &[EntityMovement],
 ) -> Vec<BlockState> {
     let mut blocks_inside = Vec::new();
-    let mut visited_blocks = HashSet::<BlockState>::new();
+    // vanilla visits every position once, so two bubble columns side by side
+    // both push
+    let mut visited_blocks = HashSet::<BlockPos>::new();
 
     for movement in movements {
+        let is_far = movement.from.distance_squared_to(movement.to) > 0.99999_f64.powi(2);
         let bounding_box_at_target = dimensions
             .make_bounding_box(movement.to)
             .deflate_all(1.0E-5);
@@ -249,9 +272,6 @@ fn check_inside_blocks(
 
             let traversed_block_state = world.get_block_state(traversed_block).unwrap_or_default();
             if traversed_block_state.is_air() {
-                continue;
-            }
-            if !visited_blocks.insert(traversed_block_state) {
                 continue;
             }
 
@@ -280,8 +300,23 @@ fn check_inside_blocks(
             {
                 continue;
             }
+            if !visited_blocks.insert(traversed_block) {
+                continue;
+            }
 
-            handle_entity_inside_block(world, traversed_block_state, traversed_block, physics);
+            // blocks the body only touched at the start of a short move count
+            // as visited, but don't push
+            let min = traversed_block.to_vec3_floored();
+            let max = min + Vec3::new(1., 1., 1.);
+            let is_precise =
+                is_far || bounding_box_at_target.intersects_aabb(&Aabb { min, max });
+            handle_entity_inside_block(
+                world,
+                traversed_block_state,
+                traversed_block,
+                physics,
+                is_precise,
+            );
 
             blocks_inside.push(traversed_block_state);
         }
@@ -313,6 +348,7 @@ fn handle_entity_inside_block(
     block: BlockState,
     block_pos: BlockPos,
     physics: &mut Physics,
+    is_precise: bool,
 ) {
     let registry_block = BlockKind::from(block);
     match registry_block {
@@ -320,7 +356,7 @@ fn handle_entity_inside_block(
         BlockKind::Cobweb => physics.make_stuck_in_block(Vec3::new(0.25, 0.05, 0.25)),
         // SweetBerryBushBlock.entityInside: a bush slows any body but a fox or a bee.
         BlockKind::SweetBerryBush => physics.make_stuck_in_block(Vec3::new(0.8, 0.75, 0.8)),
-        BlockKind::BubbleColumn => {
+        BlockKind::BubbleColumn if is_precise => {
             let block_above = world.get_block_state(block_pos.up(1)).unwrap_or_default();
             let is_block_above_empty =
                 block_above.is_collision_shape_empty() && FluidState::from(block_above).is_empty();

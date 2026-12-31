@@ -250,124 +250,119 @@ pub fn traverse_blocks<C, T>(
     }
 }
 
-pub fn box_traverse_blocks(from: Vec3, to: Vec3, aabb: &Aabb) -> HashSet<BlockPos> {
-    let delta = to - from;
-    let traversed_blocks = BlockPos::between_closed_aabb(aabb);
-    if delta.length_squared() < (0.99999_f32 * 0.99999) as f64 {
-        return traversed_blocks.into_iter().collect();
+/// The blocks a body touches on its way from `from` to `to`, where its box is
+/// `aabb`, each once and in the order vanilla's
+/// `BlockGetter.forEachBlockIntersectedBetween` visits them: those at the
+/// start, those on the way and those at the end.
+pub fn box_traverse_blocks(from: Vec3, to: Vec3, aabb: &Aabb) -> Vec<BlockPos> {
+    let travel = to - from;
+    if travel.length_squared() < 1.0e-5_f64.powi(2) {
+        return BlockPos::between_closed_aabb(aabb);
     }
 
-    let mut traversed_and_collided_blocks = HashSet::new();
-    let target_min_pos = aabb.min;
-    let from_min_pos = target_min_pos - delta;
-    add_collisions_along_travel(
-        &mut traversed_and_collided_blocks,
-        from_min_pos,
-        target_min_pos,
-        *aabb,
-    );
-    traversed_and_collided_blocks.extend(traversed_blocks);
-    traversed_and_collided_blocks
+    let mut blocks =
+        BlockPos::between_corners_in_direction_aabb(&aabb.move_relative(travel * -1.), travel);
+    blocks.extend(collisions_along_travel(travel, aabb));
+    blocks.extend(BlockPos::between_corners_in_direction_aabb(aabb, travel));
+
+    let mut visited = HashSet::new();
+    blocks.retain(|block| visited.insert(*block));
+    blocks
 }
 
-pub fn add_collisions_along_travel(
-    collisions: &mut HashSet<BlockPos>,
-    from: Vec3,
-    to: Vec3,
-    aabb: Aabb,
-) {
-    let delta = to - from;
-    let mut min_x = from.x.floor() as i32;
-    let mut min_y = from.y.floor() as i32;
-    let mut min_z = from.z.floor() as i32;
-    let direction_x = math::sign_as_int(delta.x);
-    let direction_y = math::sign_as_int(delta.y);
-    let direction_z = math::sign_as_int(delta.z);
-    let step_x = if direction_x == 0 {
-        f64::MAX
-    } else {
-        direction_x as f64 / delta.x
-    };
-    let step_y = if direction_y == 0 {
-        f64::MAX
-    } else {
-        direction_y as f64 / delta.y
-    };
-    let step_z = if direction_z == 0 {
-        f64::MAX
-    } else {
-        direction_z as f64 / delta.z
-    };
-    let mut cur_x = step_x
-        * if direction_x > 0 {
-            1. - math::fract(from.x)
+/// The blocks a box that ends at `aabb` comes to touch on its way there, in
+/// order, followed along the corner that reaches them first. Stops after 16
+/// blocks of the corner's way.
+fn collisions_along_travel(travel: Vec3, aabb: &Aabb) -> Vec<BlockPos> {
+    let mut collisions = Vec::new();
+    let size = Vec3::new(
+        aabb.get_size(Axis::X),
+        aabb.get_size(Axis::Y),
+        aabb.get_size(Axis::Z),
+    );
+    let corner = furthest_corner(travel);
+    let to = aabb.get_center()
+        + Vec3::new(
+            size.x * 0.5 * corner.x,
+            size.y * 0.5 * corner.y,
+            size.z * 0.5 * corner.z,
+        );
+    let from = to - travel;
+    let mut block = BlockPos::from(from);
+
+    let direction_x = math::sign_as_int(travel.x);
+    let direction_y = math::sign_as_int(travel.y);
+    let direction_z = math::sign_as_int(travel.z);
+    let step = |direction: i32, travel: f64| {
+        if direction == 0 {
+            f64::MAX
         } else {
-            math::fract(from.x)
-        };
-    let mut cur_y = step_y
-        * if direction_y > 0 {
-            1. - math::fract(from.y)
+            direction as f64 / travel
+        }
+    };
+    let step_x = step(direction_x, travel.x);
+    let step_y = step(direction_y, travel.y);
+    let step_z = step(direction_z, travel.z);
+    let first = |direction: i32, from: f64| {
+        if direction > 0 {
+            1. - math::fract(from)
         } else {
-            math::fract(from.y)
-        };
-    let mut cur_z = step_z
-        * if direction_z > 0 {
-            1. - math::fract(from.z)
-        } else {
-            math::fract(from.z)
-        };
+            math::fract(from)
+        }
+    };
+    let mut cur_x = step_x * first(direction_x, from.x);
+    let mut cur_y = step_y * first(direction_y, from.y);
+    let mut cur_z = step_z * first(direction_z, from.z);
     let mut step_count = 0;
 
-    while cur_x <= 1. || cur_y <= 1. || cur_z <= 1. {
+    while (cur_x <= 1. || cur_y <= 1. || cur_z <= 1.) && step_count < 16 {
         if cur_x < cur_y {
             if cur_x < cur_z {
-                min_x += direction_x;
+                block.x += direction_x;
                 cur_x += step_x;
             } else {
-                min_z += direction_z;
+                block.z += direction_z;
                 cur_z += step_z;
             }
         } else if cur_y < cur_z {
-            min_y += direction_y;
+            block.y += direction_y;
             cur_y += step_y;
         } else {
-            min_z += direction_z;
+            block.z += direction_z;
             cur_z += step_z;
-        }
-
-        if step_count > 16 {
-            break;
         }
         step_count += 1;
 
-        let Some(clip_location) = Aabb::clip_with_from_and_to(
-            Vec3::new(min_x as f64, min_y as f64, min_z as f64),
-            Vec3::new((min_x + 1) as f64, (min_y + 1) as f64, (min_z + 1) as f64),
-            from,
-            to,
-        ) else {
+        let min = Vec3::new(block.x as f64, block.y as f64, block.z as f64);
+        let max = min + Vec3::new(1., 1., 1.);
+        let Some(hit) = Aabb::clip_with_from_and_to(min, max, from, to) else {
             continue;
         };
+        let opposite = Vec3::new(
+            hit.x.clamp(min.x + 1.0e-5, max.x - 1.0e-5) - size.x * corner.x,
+            hit.y.clamp(min.y + 1.0e-5, max.y - 1.0e-5) - size.y * corner.y,
+            hit.z.clamp(min.z + 1.0e-5, max.z - 1.0e-5) - size.z * corner.z,
+        );
+        collisions.extend(BlockPos::between_corners_in_direction(
+            block,
+            BlockPos::from(opposite),
+            travel,
+        ));
+    }
+    collisions
+}
 
-        let initial_max_x = clip_location
-            .x
-            .clamp(min_x as f64 + 1.0E-5, min_x as f64 + 1.0 - 1.0E-5);
-        let initial_max_y = clip_location
-            .y
-            .clamp(min_y as f64 + 1.0E-5, min_y as f64 + 1.0 - 1.0E-5);
-        let initial_max_z = clip_location
-            .z
-            .clamp(min_z as f64 + 1.0E-5, min_z as f64 + 1.0 - 1.0E-5);
-        let max_x = (initial_max_x + aabb.get_size(Axis::X)).floor() as i32;
-        let max_y = (initial_max_y + aabb.get_size(Axis::Y)).floor() as i32;
-        let max_z = (initial_max_z + aabb.get_size(Axis::Z)).floor() as i32;
-
-        for x in min_x..=max_x {
-            for y in min_y..=max_y {
-                for z in min_z..=max_z {
-                    collisions.insert(BlockPos::new(x, y, z));
-                }
-            }
-        }
+/// The corner of a box, as a sign along each axis, that vanilla's
+/// `BlockGetter.getFurthestCorner` follows for a move in `direction`.
+fn furthest_corner(direction: Vec3) -> Vec3 {
+    let sign = |value: f64| if value >= 0. { 1. } else { -1. };
+    let (x, y, z) = (sign(direction.x), sign(direction.y), sign(direction.z));
+    let (dot_x, dot_y, dot_z) = (direction.x.abs(), direction.y.abs(), direction.z.abs());
+    if dot_x <= dot_y && dot_x <= dot_z {
+        Vec3::new(-x, -z, y)
+    } else if dot_y <= dot_z {
+        Vec3::new(z, -y, -x)
+    } else {
+        Vec3::new(-y, x, -z)
     }
 }
